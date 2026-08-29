@@ -2,9 +2,7 @@
 from django.db import models
 
 class Airport(models.Model):
-    """A node in the graph. Each airport is unique and can be
-    reached by multiple routes (unlike a tree, where a node can
-    only have one parent)."""
+    """Represents an airport in the flight route network."""
     code = models.CharField(max_length=10, unique=True)
 
     def __str__(self):
@@ -12,16 +10,18 @@ class Airport(models.Model):
 
 
 class Route(models.Model):
-    """A directed edge between two airports, with a direction
-    label (left/right) and a duration (the weight of the edge)."""
+    """Represents a route between two airports."""
     POSITION_CHOICES = [
         ('left', 'Left'),
         ('right', 'Right'),
     ]
-
+    # Starting airport for this route
     from_airport = models.ForeignKey(Airport, related_name='outgoing_routes', on_delete=models.CASCADE)
+    # Destination airport for this route
     to_airport = models.ForeignKey(Airport, related_name='incoming_routes', on_delete=models.CASCADE)
+    # Position of the route from the source airport
     position = models.CharField(max_length=5, choices=POSITION_CHOICES)
+    # Duration required to travel this route
     duration = models.FloatField()
 
     class Meta:
