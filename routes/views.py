@@ -1,126 +1,123 @@
-
+# routes/views.py
+import heapq
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from django.shortcuts import get_object_or_404
-from .models import AirportRoute
-from .serializers import AirportRouteSerializer
-from django.shortcuts import get_object_or_404
+from .models import Airport, Route
+from .serializers import AirportSerializer, RouteSerializer
 
 
-
-class AirportRouteListCreateAPIView(APIView):
-    """Handles GET (list all) and POST (create new) at /api/routes/"""
+class AirportListCreateAPIView(APIView):
 
     def get(self, request):
-        routes = AirportRoute.objects.all()
-        serializer = AirportRouteSerializer(routes, many=True)
-        return Response(serializer.data)
+        airports = Airport.objects.all()
+        return Response(AirportSerializer(airports, many=True).data)
 
     def post(self, request):
-        serializer = AirportRouteSerializer(data=request.data)
+        serializer = AirportSerializer(data=request.data)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
-class AirportRouteDetailAPIView(APIView):
-    """Handles GET (one), PUT (update), DELETE at /api/routes/<pk>/"""
+class RouteListCreateAPIView(APIView):
 
-    def get(self, request, pk):
-        route = get_object_or_404(AirportRoute, pk=pk)
-        serializer = AirportRouteSerializer(route)
-        return Response(serializer.data)
+    def get(self, request):
+        routes = Route.objects.select_related('from_airport', 'to_airport').all()
+        return Response(RouteSerializer(routes, many=True).data)
 
-    def put(self, request, pk):
-        route = get_object_or_404(AirportRoute, pk=pk)
-        serializer = AirportRouteSerializer(route, data=request.data)
+    def post(self, request):
+        serializer = RouteSerializer(data=request.data)
         if serializer.is_valid():
             serializer.save()
-            return Response(serializer.data)
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-    def delete(self, request, pk):
-        route = get_object_or_404(AirportRoute, pk=pk)
-        route.delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)
-# --- add these imports at the top of routes/views.py ---
 
-
-# Q1: Find the Nth Left or Right Node
+#  Find the Nth Left or Right Node
 class NthNodeAPIView(APIView):
-    """
-    GET /api/routes/nth-node/?root_id=1&direction=left&n=2
-    """
+    """GET /api/routes/nth-node/?root_id=1&direction=left&n=2"""
+
     def get(self, request):
         root_id = request.query_params.get('root_id')
-        direction = request.query_params.get('direction')  # 'left' or 'right'
+        direction = request.query_params.get('direction')
         n = int(request.query_params.get('n', 0))
 
-        node = get_object_or_404(AirportRoute, pk=root_id)
+        node = get_object_or_404(Airport, pk=root_id)
 
         for _ in range(n):
-            node = AirportRoute.objects.filter(parent=node, position=direction).first()
-            if node is None:
+            route = Route.objects.filter(from_airport=node, position=direction).first()
+            if route is None:
                 return Response({"detail": "No node found at that depth."}, status=404)
+            node = route.to_airport
 
-        serializer = AirportRouteSerializer(node)
-        return Response(serializer.data)
+        return Response(AirportSerializer(node).data)
 
 
-# Q2: Find the Longest Node based on duration
+#  Find the Longest Route by duration
 class LongestDurationAPIView(APIView):
-    """
-    GET /api/routes/longest/
-    """
+
     def get(self, request):
-        node = AirportRoute.objects.exclude(position='root').order_by('-duration').first()
-        if node is None:
-            return Response({"detail": "No airports found."}, status=404)
-        serializer = AirportRouteSerializer(node)
-        return Response(serializer.data)
+        route = Route.objects.select_related('from_airport', 'to_airport').order_by('-duration').first()
+        if route is None:
+            return Response({"detail": "No routes found."}, status=404)
+        return Response(RouteSerializer(route).data)
 
 
-# Q3: Find the Shortest Route (by duration) Between Two Airports
-class ShortestBetweenAPIView(APIView):
-    """
-    GET /api/routes/shortest/?airport1_id=2&airport2_id=3
-    """
+# Shortest path between two airports
+class ShortestPathAPIView(APIView):
+
     def get(self, request):
         id1 = request.query_params.get('airport1_id')
         id2 = request.query_params.get('airport2_id')
 
-        a1 = get_object_or_404(AirportRoute, pk=id1)
-        a2 = get_object_or_404(AirportRoute, pk=id2)
+        start = get_object_or_404(Airport, pk=id1)
+        end = get_object_or_404(Airport, pk=id2)
 
-        def ancestor_chain(node):
-            chain = []
-            while node is not None:
-                chain.append(node)
-                node = node.parent
-            return chain
+        routes = Route.objects.select_related('from_airport', 'to_airport').all()
+        graph = {}
+        for r in routes:
+            graph.setdefault(r.from_airport_id, []).append((r.to_airport_id, r.duration))
+            graph.setdefault(r.to_airport_id, []).append((r.from_airport_id, r.duration))
 
-        chain1 = ancestor_chain(a1)
-        chain2 = ancestor_chain(a2)
-        chain2_ids = {n.id: i for i, n in enumerate(chain2)}
+        distances = {start.id: 0}
+        previous = {}
+        visited = set()
+        heap = [(0, start.id)]
 
-        lca, idx1 = None, None
-        for i, node in enumerate(chain1):
-            if node.id in chain2_ids:
-                lca, idx1 = node, i
+        while heap:
+            dist, node_id = heapq.heappop(heap)
+            if node_id in visited:
+                continue
+            visited.add(node_id)
+
+            if node_id == end.id:
                 break
 
-        if lca is None:
-            return Response({"detail": "Airports are not connected."}, status=404)
+            for neighbor_id, weight in graph.get(node_id, []):
+                new_dist = dist + weight
+                if neighbor_id not in distances or new_dist < distances[neighbor_id]:
+                    distances[neighbor_id] = new_dist
+                    previous[neighbor_id] = node_id
+                    heapq.heappush(heap, (new_dist, neighbor_id))
 
-        idx2 = chain2_ids[lca.id]
-        side1 = chain1[:idx1]
-        side2 = chain2[:idx2]
-        total_duration = sum(n.duration for n in side1) + sum(n.duration for n in side2)
-        path = list(reversed(side1)) + [lca] + side2
+        if end.id not in distances:
+            return Response({"detail": "No path found between these airports."}, status=404)
+
+        path_ids = []
+        node_id = end.id
+        while node_id != start.id:
+            path_ids.append(node_id)
+            node_id = previous[node_id]
+        path_ids.append(start.id)
+        path_ids.reverse()
+
+        code_lookup = {a.id: a.code for a in Airport.objects.filter(id__in=path_ids)}
+        path_codes = [code_lookup[i] for i in path_ids]
 
         return Response({
-            "path": [n.airport_code for n in path],
-            "total_duration": total_duration
+            "path": path_codes,
+            "total_duration": distances[end.id],
         })
